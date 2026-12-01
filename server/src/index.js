@@ -34,7 +34,12 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     try {
       if (path === '/' && request.method === 'GET') return text('ok　AR 寵物付款伺服器（' + (isProd(env) ? '正式收款' : '綠界測試環境') + '）');
-      if (path === '/ecpay/create' && request.method === 'POST') return json(await ecpayCreate(request, env, url), 200, cors);
+      if (path === '/shop/hook' && request.method === 'POST') return await shopHook(request, env);
+      if (path === '/ecpay/create' && request.method === 'POST') {
+        // 2026/12 起網頁版購買統一到總店（wingfeeling 數位商店）結帳。SHOP_URL 有填就不再自己建立綠界訂單
+        if (env.SHOP_URL) throw new ApiError(410, 'moved', '購買已經改到 wingfeeling 數位商店結帳，請重新整理頁面再買一次');
+        return json(await ecpayCreate(request, env, url), 200, cors);
+      }
       if (path === '/play/verify' && request.method === 'POST') return json(await playVerify(request, env), 200, cors);
       if (path === '/status' && request.method === 'GET') return json({ mode: isProd(env) ? 'production' : 'stage', checkin: CHECKIN }, 200, cors);
       if (path === '/daily/checkin' && request.method === 'POST') return json(await dailyCheckin(request, env), 200, cors);
@@ -216,6 +221,92 @@ async function alreadyOwns(env, uid, p) {
   if (p.kind !== 'pet' && p.kind !== 'set') return false;
   const d = await getDoc(env, `users/${uid}`) || {};
   return Array.isArray(d.owned) && d.owned.includes(p.species);
+}
+
+/* ---------- 總店（wingfeeling 數位商店）hook ----------
+   網頁版按「購買」→ 到總店結帳 → 總店收到綠界付款 → POST 到這裡的 /shop/hook → 把東西加進帳號。
+   簽章：x-shop-sig = HMAC-SHA256(SHOP_HOOK_SECRET, x-shop-ts + '.' + 原始內容)，時間差 5 分鐘內才接受。
+   SHOP_HOOK_SECRET：總店管理後台 →「服務與商品」→ AR 寵物召喚 →「hook 密碼」複製，貼到 Cloudflare → ar-pet-pay → 變數和祕密。
+   grant（總店後台「付款後給什麼」）＝ {"product":"food_5"}，對應 js/catalog.js 的商品 ID；價格以總店為準。
+   訂單記在 orders/{總店訂單編號}（provider 'shop'），App 從總店回來時就是看這筆變成「已付款」。 */
+async function hmacHex(secret, msg) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', k, enc.encode(msg)));
+}
+const SHOP_NO_RE = /^[A-Za-z0-9]{1,40}$/;
+async function shopHook(request, env) {
+  const secret = String(env.SHOP_HOOK_SECRET || '').trim();
+  if (!secret) return json({ ok: false, message: 'ar-pet-pay 還沒設定祕密 SHOP_HOOK_SECRET' }, 503);
+  const raw = await request.text();
+  const ts = request.headers.get('x-shop-ts') || '', sig = String(request.headers.get('x-shop-sig') || '').toLowerCase();
+  if (!/^\d{9,11}$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return json({ ok: false, message: '時間戳不對或已過期' }, 401);
+  if (!safeEq(sig, await hmacHex(secret, ts + '.' + raw))) return json({ ok: false, message: '簽章不對：SHOP_HOOK_SECRET 跟總店的 hook 密碼不一樣' }, 401);
+  let x; try { x = JSON.parse(raw); } catch { return json({ ok: false, message: '資料格式錯誤' }, 400); }
+  const type = String(x.type || '');
+  const sameProject = prj => !prj || prj === env.FIREBASE_PROJECT_ID;
+  const productFor = (grant, code) => productOf((grant && grant.product) || code);
+
+  if (type === 'ping') return json({ ok: true, site: 'ar-pet' });
+
+  if (type === 'check') {
+    if (!x.uid || !sameProject(x.project)) return json({ ok: false, message: '登入的帳號不屬於 AR 寵物，請回到 App 重新登入後再買' });
+    const p = productFor(x.grant, x.code);
+    if (!p) return json({ ok: false, message: '這個商品在 AR 寵物裡找不到，請聯絡客服' });
+    if (await alreadyOwns(env, String(x.uid), p)) return json({ ok: false, message: '你已經擁有這隻寵物了' });
+    return json({ ok: true });
+  }
+
+  if (type === 'paid') {
+    const o = x.order || {}, no = String(o.no || '');
+    if (!SHOP_NO_RE.test(no) || !o.uid) return json({ ok: false, message: '訂單資料不完整' }, 400);
+    if (!sameProject(o.project)) return json({ ok: false, message: '這筆訂單的帳號不屬於 AR 寵物' }, 400);
+    const p = productFor(x.grant, o.code);
+    if (!p) return json({ ok: false, message: '找不到商品 ' + ((x.grant && x.grant.product) || o.code) }, 400);
+    const uid = String(o.uid).slice(0, 128);
+    const fresh = await runTx(env, async tx => {
+      if (await getDoc(env, `orders/${no}`, tx)) return { result: false };   // 同一筆重送：已經給過了
+      return { result: true, writes: [
+        grantWrite(env, uid, p),
+        patchWrite(env, `orders/${no}`, { uid, email: String(o.email || '').toLowerCase().slice(0, 200), productId: p.id, kind: p.kind, amount: Number(o.amount) || 0,
+          label: p.label, status: 'paid', provider: 'shop', mode: String(o.mode || ''), paymentType: String(o.payment_type || '') },
+          { times: ['createdAt', 'paidAt'], precondition: { exists: false } }),
+      ] };
+    });
+    return json({ ok: true, duplicate: !fresh });
+  }
+
+  if (type === 'refund') {
+    const no = String((x.order || {}).no || '');
+    if (!SHOP_NO_RE.test(no)) return json({ ok: true });
+    await runTx(env, async tx => {
+      const o = await getDoc(env, `orders/${no}`, tx);
+      if (!o || o.status !== 'paid') return {};                                  // 沒給過或已經收回
+      const p = productOf(o.productId), u = await getDoc(env, `users/${o.uid}`, tx) || {};
+      const dec = (f, n) => { const take = Math.min(Math.max(0, +u[f] || 0), n); return take ? [{ fieldPath: f, increment: { integerValue: String(-take) } }] : []; };
+      const rm = sp => [{ fieldPath: 'owned', removeAllFromArray: { values: [toVal(sp)] } }];
+      const t = !p ? [] : p.kind === 'food' ? dec('food', p.amount) : p.kind === 'slot' ? dec('slots', p.amount)
+        : p.kind === 'pet' ? rm(p.species) : [...rm(p.species), ...dec('slots', p.slots), ...dec('food', p.food)];
+      const writes = [patchWrite(env, `orders/${no}`, { status: 'refunded' }, { times: ['refundedAt'] })];
+      if (t.length) writes.unshift(patchWrite(env, `users/${o.uid}`, {}, { transforms: t }));
+      return { writes };
+    });
+    return json({ ok: true });
+  }
+
+  if (type === 'export_tickets') {   // 把舊的客服・許願池訊息（含截圖）交給總店，一次 10 則
+    const off = Math.max(0, parseInt(x.cursor, 10) || 0), N = 10;
+    const rows = await query(env, { from: [{ collectionId: 'tickets' }], orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' }], offset: off, limit: N });
+    const tickets = [];
+    for (const t of rows) {
+      const images = [];
+      for (let n = 0; n < Math.min(t.imageCount || 0, SUPPORT.maxImages); n++) { const im = await getDoc(env, `ticketImages/${t.id}_${n}`).catch(() => null); if (im && im.data) images.push(im.data); }
+      tickets.push({ id: t.id, uid: t.uid, email: t.email, name: t.name, type: t.type, text: t.text, price: t.price ?? null, device: t.device, status: t.status,
+        thread: t.thread || [], user_unread: !!t.userUnread, admin_unread: !!t.adminUnread, created_at: t.createdAt, updated_at: t.updatedAt, images });
+    }
+    return json({ ok: true, tickets, next: rows.length === N ? String(off + N) : null });
+  }
+
+  return json({ ok: false, message: '不認得的通知種類：' + type }, 400);
 }
 
 /* ---------- 綠界的檢查碼 CheckMacValue（SHA256） ----------

@@ -587,6 +587,9 @@ const STARVE_AFF  = 1;      // 飽食度 0% 以後，親密度每小時減少多
 const SHOP_MODE   = 'live';
 // 付款伺服器（Cloudflare Workers）的網址：Cloudflare 第一次自動部署完，把 Worker 頁面上的 https://….workers.dev 網址貼在這裡（結尾不要加 /）
 const PAY_API     = 'https://ar-pet-pay.wingfeeling.workers.dev';
+// 網頁版的購買統一到 wingfeeling 數位商店（總店）結帳；留空就用舊的方式（自己的付款伺服器直接收款）
+const SHOP_URL    = 'https://wingfeeling-shop.wingfeeling.workers.dev';
+const SHOP_SERVICE = 'arpet';   // 總店後台這個服務的代號
 // 要不要用 Google Play 付款：還沒上架 Play 商店前維持 false，所有購買都走綠界；上架後改成 true
 const PLAY_BILLING = false;
 const PLAY_URL    = 'https://play.google.com/store/apps/details?id=io.github.wingfeeling.arpet';   // 上架後改成正式的商店網址
@@ -1018,6 +1021,7 @@ const ORDER_KEY = 'arpet.pendingOrder', AGREE_KEY = 'arpet.buyAgreed';
 async function ecpayBuy(prod) {
   if (!fb) return { ok: false, msg: '登入功能還沒載入，請重新整理頁面再試一次' };
   if (!account) { afterLogin = 'shopScr'; show('loginScr'); return { ok: false, msg: '請先登入，買的東西會存在你的帳號裡' }; }
+  if (SHOP_URL) return shopBuy(prod);
   const agreed = await askBuyConsent(prod);
   if (!agreed) return { ok: false, msg: '已取消購買' };
   try {
@@ -1032,6 +1036,23 @@ async function ecpayBuy(prod) {
     console.warn('ecpay', e);
     const why = { 'already-exists': '你已經擁有這隻寵物了', 'unauthenticated': '請先登入', 'not-found': '找不到這個商品，請重新整理頁面' }[e.code];
     return { ok: false, msg: why || '無法建立訂單，請稍後再試（' + (e.message || e.code || e) + '）' };
+  }
+}
+/* 到總店（wingfeeling 數位商店）結帳：總店的結帳頁會顯示商品、價格和購買須知，同意後前往綠界。
+   付款成功後總店通知 ar-pet-pay 把東西加進帳號，再把你送回這裡（網址帶 ?order=總店訂單編號） */
+async function shopBuy(prod) {
+  try {
+    const token = await fb.auth.currentUser.getIdToken();
+    let r;
+    try { r = await fetch(SHOP_URL + '/api/checkout/start', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ service: SHOP_SERVICE, sku: prod.id }) }); }
+    catch { return { ok: false, msg: '連不上 wingfeeling 數位商店，請檢查網路後再試' }; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.url) return { ok: false, msg: d.message || d.error || ('無法建立結帳連結（錯誤 ' + r.status + '）') };
+    location.href = d.url;
+    return { ok: true, msg: '正在前往結帳頁…' };
+  } catch (e) {
+    console.warn('shop', e);
+    return { ok: false, msg: '無法前往結帳頁，請稍後再試（' + (e.message || e) + '）' };
   }
 }
 // 購買前的確認視窗：數位內容一經提供就不適用七天鑑賞期，依法要先讓消費者知道並同意
@@ -1077,6 +1098,20 @@ function watchReturnedOrder() {
       clearTimeout(timer); stop('已經取得繳費資料，繳費完成後東西會自動加進你的帳號', true);
     }
   }, e => { clearTimeout(timer); console.warn('order', e); stop('讀不到訂單狀態，晚一點再回商店看看', false); });
+  // 總店的訂單：付款失敗或 ATM 取號時，AR 寵物這邊不會有訂單，改問總店
+  if (SHOP_URL && /^W/.test(id)) {
+    const poll = async n => {
+      if (!orderWatch || n > 20) return;
+      try {
+        const r = await fetch(SHOP_URL + '/api/order?no=' + encodeURIComponent(id));
+        const o = r.ok ? await r.json() : null;
+        if (o && o.status === 'failed') { clearTimeout(timer); return stop('付款沒有成功' + (o.rtn_msg ? '（' + o.rtn_msg + '）' : '') + '，沒有扣款，可以再試一次', false); }
+        if (o && o.status === 'waiting') { clearTimeout(timer); return stop('已經取得繳費資料，繳費完成後東西會自動加進你的帳號', true); }
+      } catch {}
+      setTimeout(() => poll(n + 1), 5000);
+    };
+    setTimeout(() => poll(0), 3000);
+  }
 }
 async function refreshFood() {   // 付款後重新讀取：飼料、買過的寵物、空位
   if (!fb || !account) return;
@@ -1149,7 +1184,7 @@ function renderShop(focus) {
     ? '🧪 <b>測試模式</b>：按購買不會真的付款，東西直接加進來。測試買的東西只存在這支手機，不會存到雲端。'
     : m === 'web' && !account ? '購買前要先登入，買的東西會存在你的帳號裡。' : '';
   $('stageBanner').innerHTML = m === 'web' ? stageHtml() : '';
-  $('payNote').innerHTML = m === 'web' ? '🔒 付款由<b>綠界科技 ECPay</b> 處理，我們拿不到你的卡號。買的東西會存在你的帳號，換手機登入也還在。'
+  $('payNote').innerHTML = m === 'web' ? (SHOP_URL ? '🔒 按購買會到 <b>wingfeeling 數位商店</b>結帳，付款由<b>綠界科技 ECPay</b> 處理，我們拿不到你的卡號。' : '🔒 付款由<b>綠界科技 ECPay</b> 處理，我們拿不到你的卡號。') + '買的東西會存在你的帳號，換手機登入也還在。'
     : m === 'play' ? '付款由 Google Play 處理。買的東西會存在你的帳號，換手機也還在。' : '';
   loadPayStatus();
   $('shopMsg').textContent = '';
@@ -1196,7 +1231,7 @@ let payMode = null, payModeBusy = false;
 async function loadPayStatus() {
   if (payMode || payModeBusy || Billing.mode() !== 'web' || /YOUR-SUBDOMAIN/.test(PAY_API)) return;
   payModeBusy = true;
-  try { const r = await fetch(PAY_API + '/status'); if (r.ok) { payMode = (await r.json()).mode; $('stageBanner').innerHTML = stageHtml(); } }
+  try { const r = await fetch(SHOP_URL ? SHOP_URL + '/api/status' : PAY_API + '/status'); if (r.ok) { payMode = (await r.json()).mode; $('stageBanner').innerHTML = stageHtml(); } }
   catch (e) { console.warn('pay status', e); }
   finally { payModeBusy = false; }
 }

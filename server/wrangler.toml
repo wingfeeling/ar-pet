@@ -12,12 +12,17 @@ FIREBASE_PROJECT_ID = "ar-pet-524e2"
 SITE_URL = "https://wingfeeling.github.io/ar-pet/"
 # 哪些網站可以呼叫這個伺服器，用逗號分開
 ALLOWED_ORIGINS = "https://wingfeeling.github.io"
-# 'stage' 綠界測試環境・'production' 正式收款
+# （舊的）自己收款時用：'stage' 綠界測試環境・'production' 正式收款。現在收款在總店，看總店的 ECPAY_MODE
 ECPAY_MODE = "production"
 PLAY_PACKAGE = "io.github.wingfeeling.arpet"
+# 網頁版購買統一到 wingfeeling 數位商店（總店）結帳。有填這個，/ecpay/create 就不再自己建立綠界訂單；
+# 總店收到付款後呼叫這裡的 /shop/hook 出貨（要設定祕密 SHOP_HOOK_SECRET，見下面）
+SHOP_URL = "https://wingfeeling-shop.wingfeeling.workers.dev"
 
 # 祕密不要寫在這裡！到 Cloudflare 主控台 → Workers & Pages → ar-pet-pay → 設定 → 變數和祕密 → 新增，類型選「祕密」：
-#   ECPAY_MERCHANT_ID、ECPAY_HASH_KEY、ECPAY_HASH_IV、GOOGLE_SERVICE_ACCOUNT（整份服務帳戶金鑰 JSON 的內容）
+#   SHOP_HOOK_SECRET：總店管理後台 →「服務與商品」→ AR 寵物召喚 →「hook 密碼」按「複製」貼上（必填，不然總店的訂單不會出貨）
+#   GOOGLE_SERVICE_ACCOUNT（整份服務帳戶金鑰 JSON 的內容）
+#   ECPAY_MERCHANT_ID、ECPAY_HASH_KEY、ECPAY_HASH_IV：（舊的）以前自己收款用。舊訂單都處理完之後可以刪掉
 #   ADMIN_EMAILS：經營者後台（admin.html）可以登入的 Google 帳號 Email，多個用逗號分開，例如 you@gmail.com
 # 祕密存在 Cloudflare 上，自動部署不會清掉它們。
 

@@ -21,7 +21,7 @@
    祕密（Cloudflare 主控台 → ar-pet-pay → 設定 → 變數和祕密，類型選「祕密」）：ECPAY_MERCHANT_ID、ECPAY_HASH_KEY、ECPAY_HASH_IV、GOOGLE_SERVICE_ACCOUNT、
          ADMIN_EMAILS（管理後台可以登入的 Google 帳號 Email，多個用逗號分開）
    ================================================================ */
-import { PRODUCTS } from '../../js/catalog.js';
+import { PRODUCTS, SPECIES } from '../../js/catalog.js';
 
 const productOf = id => PRODUCTS.find(p => p.id === id);
 const enc = new TextEncoder();
@@ -306,7 +306,51 @@ async function shopHook(request, env) {
     return json({ ok: true, tickets, next: rows.length === N ? String(off + N) : null });
   }
 
+  if (type === 'admin') return shopAdmin(x, env);
+
   return json({ ok: false, message: '不認得的通知種類：' + type }, 400);
+}
+
+/* ---------- 總店後台的「付費權限」頁 ----------
+   總店後台用 hook（type 'admin'）呼叫這裡，執行的是 admin.html 用的同一段程式（adminCore），效果完全一樣。
+   describe：告訴總店畫面要顯示哪些欄位和按鈕・users：查玩家・其他：執行動作 */
+const PAID_PETS = () => Object.entries(SPECIES).filter(([, v]) => !v.free).map(([k, v]) => [k, `${v.emoji} ${v.label}`]);
+async function shopAdmin(x, env) {
+  const me = { email: String(x.by || 'shop').toLowerCase().slice(0, 200) + '（總店後台）' }, a = String(x.action || ''), g = x.args || {};
+  try {
+    if (a === 'describe') return json({ ok: true,
+      search: '玩家的 Email 或玩家 ID', searchRequired: true,
+      note: '要輸入 Email 或玩家 ID 才查得到。玩家要登入過（每日簽到）或買過東西，才查得到 Email。',
+      columns: [
+        { key: 'email', label: 'Email' }, { key: 'id', label: '玩家 ID', type: 'mono' }, { key: 'food', label: '飼料', type: 'number', unit: '包' },
+        { key: 'owned_label', label: '買過的寵物' }, { key: 'slots', label: '加購空位', type: 'number' }, { key: 'pets', label: '養的寵物', type: 'number', unit: '隻' },
+        { key: 'paid', label: '付費' }, { key: 'checkin', label: '簽到' },
+      ],
+      actions: [
+        { id: 'grant', label: '補發飼料', fields: [{ key: 'food', label: '幾包', type: 'number', value: 5, min: 1, max: 1000 }, { key: 'note', label: '原因', placeholder: '例如：付款成功但沒收到' }], confirm: '確定要送 {food} 包飼料給 {email}？' },
+        { id: 'givePet', label: '送寵物', fields: [{ key: 'species', label: '寵物', type: 'select', options: PAID_PETS() }, { key: 'note', label: '原因' }], confirm: '確定要送寵物給 {email}？' },
+        { id: 'takePet', label: '收回寵物', danger: true, fields: [{ key: 'species', label: '寵物', type: 'select', options: PAID_PETS() }, { key: 'note', label: '原因' }], confirm: '確定要收回 {email} 的這隻寵物？' },
+        { id: 'slots', label: '加／減空位', fields: [{ key: 'n', label: '幾個（減少填負數）', type: 'number', value: 1, min: -20, max: 20 }, { key: 'note', label: '原因' }], confirm: '確定要調整 {email} 的空位 {n} 個？' },
+      ] });
+    if (a === 'users') {
+      const q = String(g.q || '').trim(); if (!q) return json({ ok: true, rows: [] });
+      const d = await adminCore('user', me, q.includes('@') ? { email: q } : { uid: q }, env);
+      const paid = (d.orders || []).filter(o => o.status === 'paid'), c = d.checkin;
+      const email = c?.email || (d.orders || []).find(o => o.email)?.email || '';
+      return json({ ok: true, rows: [{ id: d.uid, email, food: d.user.food ?? 0, slots: d.user.slots, pets: d.user.pets, owned: d.user.owned,
+        owned_label: d.user.owned.map(k => SPECIES[k]?.label || k).join('、') || '無',
+        paid: `${paid.length} 筆・NT$${paid.reduce((s, o) => s + (+o.amount || 0), 0)}`,
+        checkin: c ? `連續 ${c.streak || 0} 天・累計 ${c.total || 0} 天` : '還沒簽到過' }] });
+    }
+    const id = String(g.id || '');
+    if (a === 'grant') { await adminCore('grant', me, { uid: id, food: g.food, note: g.note }, env); return json({ ok: true, message: `已補發 ${Math.round(+g.food)} 包飼料` }); }
+    if (a === 'givePet' || a === 'takePet') { await adminCore(a, me, { uid: id, species: g.species, note: g.note }, env); return json({ ok: true, message: (a === 'givePet' ? '已送出' : '已收回') + (SPECIES[g.species]?.label || '') }); }
+    if (a === 'slots') { const r = await adminCore('slots', me, { uid: id, n: g.n, note: g.note }, env); return json({ ok: true, message: `空位已${r.n > 0 ? '增加' : '減少'} ${Math.abs(r.n)} 個` }); }
+    return json({ ok: false, message: '不認得的管理動作：' + a }, 400);
+  } catch (e) {
+    if (e instanceof ApiError) return json({ ok: false, message: e.message }, e.status || 400);
+    throw e;
+  }
 }
 
 /* ---------- 綠界的檢查碼 CheckMacValue（SHA256） ----------
@@ -627,6 +671,10 @@ const fieldEq = (f, v) => ({ fieldFilter: { field: { fieldPath: f }, op: 'EQUAL'
 async function admin(action, request, env) {
   const me = await requireAdmin(request, env);
   const body = await readJson(request).catch(() => ({})) || {};
+  return adminCore(action, me, body, env);
+}
+/* 管理動作本體：admin.html（/admin/*）和總店後台（hook 的 type 'admin'）共用同一段程式，效果完全一樣 */
+async function adminCore(action, me, body, env) {
   if (action === 'summary') {
     const today = twDay();
     const [orders, users, checkinsToday, ticketsUnread] = await Promise.all([
@@ -668,6 +716,36 @@ async function admin(action, request, env) {
       patchWrite(env, `adminLog/${logId}`, { by: me.email, action: 'grant_food', uid, food: n, note }, { times: ['at'] }),
     ] });
     return { ok: true };
+  }
+  /* 送寵物／收回寵物：補償、活動贈送，或付款有問題時手動處理 */
+  if (action === 'givePet' || action === 'takePet') {
+    const uid = String(body.uid || ''), sp = String(body.species || ''), note = String(body.note || '').slice(0, 200);
+    if (!/^[\w-]{1,128}$/.test(uid)) throw new ApiError(400, 'invalid-argument', '請先查詢玩家');
+    if (!SPECIES[sp] || SPECIES[sp].free) throw new ApiError(400, 'invalid-argument', '請選擇要送或收回的寵物');
+    const u = await getDoc(env, `users/${uid}`); if (!u) throw new ApiError(404, 'not-found', '找不到這個玩家');
+    const has = Array.isArray(u.owned) && u.owned.includes(sp), give = action === 'givePet';
+    if (give && has) throw new ApiError(409, 'exists', `這位玩家已經有${SPECIES[sp].label}了`);
+    if (!give && !has) throw new ApiError(409, 'missing', `這位玩家沒有${SPECIES[sp].label}`);
+    const logId = 'G' + Date.now() + hex(crypto.getRandomValues(new Uint8Array(3)));
+    await fs(env, 'POST', docBase(env) + ':commit', { writes: [
+      patchWrite(env, `users/${uid}`, {}, { transforms: [{ fieldPath: 'owned', [give ? 'appendMissingElements' : 'removeAllFromArray']: { values: [toVal(sp)] } }] }),
+      patchWrite(env, `adminLog/${logId}`, { by: me.email, action: give ? 'give_pet' : 'take_pet', uid, species: sp, note }, { times: ['at'] }),
+    ] });
+    return { ok: true };
+  }
+  /* 加／減寵物空位（減的時候最少減到 0） */
+  if (action === 'slots') {
+    const uid = String(body.uid || ''), n = Math.round(Number(body.n)), note = String(body.note || '').slice(0, 200);
+    if (!/^[\w-]{1,128}$/.test(uid)) throw new ApiError(400, 'invalid-argument', '請先查詢玩家');
+    if (!n || Math.abs(n) > 20) throw new ApiError(400, 'invalid-argument', '空位數量要在 -20～20 之間，不能是 0');
+    const u = await getDoc(env, `users/${uid}`); if (!u) throw new ApiError(404, 'not-found', '找不到這個玩家');
+    const d = Math.max(n, -(+u.slots || 0)); if (!d) throw new ApiError(409, 'empty', '這位玩家沒有買過空位，不能再減');
+    const logId = 'G' + Date.now() + hex(crypto.getRandomValues(new Uint8Array(3)));
+    await fs(env, 'POST', docBase(env) + ':commit', { writes: [
+      patchWrite(env, `users/${uid}`, {}, { transforms: [{ fieldPath: 'slots', increment: { integerValue: String(d) } }] }),
+      patchWrite(env, `adminLog/${logId}`, { by: me.email, action: 'slots', uid, slots: d, note }, { times: ['at'] }),
+    ] });
+    return { ok: true, n: d };
   }
   if (action === 'tickets') {      // 留言板：錯誤回報＋許願池，最近有動靜的排前面
     const rows = await query(env, { from: [{ collectionId: 'tickets' }], orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }], limit: 500 });

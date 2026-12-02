@@ -1292,7 +1292,7 @@ function petShot(species, color, px = 384) {
     const sc = new THREE.Scene();
     sc.add(new THREE.HemisphereLight(0xffffff, 0xb09070, 1.7));
     const l = new THREE.DirectionalLight(0xffffff, 1.5); l.position.set(0.5, 1, 0.9); sc.add(l);
-    const def = { species, color }, rig = species === 'phoenix' ? new PhoenixRig(def) : new ToonRig(def);
+    const def = { species, color }, rig = rigFor(def);
     const A = { t: 0.4, legSwing: 0, bob: 0, jump: 0, roll: 0, squash: 0, squint: false, headPitch: 0, lookCam: true, tongue: false, earPerk: 0, tailAmp: 0.3, tailSpeed: 1, moving: false, camRel: 0, state: 'idle',
       lean: 0, rear: 0, chew: false, lick: false, headTilt: 0, headYaw: 0, lie: 0, legF: 0, legB: 0, yawn: 0, liftY: 0, fly: false };
     for (let i = 0; i < 40; i++) { try { rig.update(1 / 30, A); } catch { break; } }   // 讓姿勢穩定下來（站好、眼睛張開）
@@ -2235,6 +2235,16 @@ const SYNTH = {
       yawn: r => tone(1300 * r, 800 * r, 0.5, 0.08, { type: 'triangle' }),
     };
   })(),
+  owl: (() => {       // 貓頭鷹：低低柔柔的「咕～咕咕」
+    const hoo = (r, d = 0, p = 1, dur = 0.32, g = 0.32) => tone(520 * p * r, 430 * p * r, dur, g, { delay: d, lp: 1300, vib: 5, f2: 470 * p * r });
+    return {
+      hello: r => { hoo(r, 0, 1, 0.42); hoo(r, 0.55, 0.95, 0.2); hoo(r, 0.8, 0.95, 0.34); }, tap: r => hoo(r, 0, 1.12, 0.18, 0.26),
+      push: r => tone(1500 * r, 2300 * r, 0.16, 0.18, { type: 'triangle', lp: 2600 }), land: r => hoo(r, 0, 1.05, 0.14, 0.18),
+      bonk: r => hoo(r, 0, 1.25, 0.14, 0.24), whine: r => tone(900 * r, 620 * r, 0.5, 0.14, { type: 'triangle', vib: 7, lp: 1600 }),
+      pet: r => { hoo(r, 0, 1.15, 0.12, 0.14); hoo(r, 0.16, 1.2, 0.12, 0.12); }, petGap: 1.7,
+      yawn: r => tone(460 * r, 300 * r, 0.6, 0.1, { lp: 900 }),
+    };
+  })(),
   hamster: (() => {   // 吱吱叫
     const sq = (r, d = 0, p = 1, g = 0.2) => tone(3000 * p * r, 3900 * p * r, 0.07, g, { delay: d });
     return {
@@ -2402,11 +2412,12 @@ function buildCritter(R, def, P) {
       return e;
     });
   };
-  const legs = (pts, pivotY, len, rad, legM, pawM, pawS) => {
+  const legs = (pts, pivotY, len, rad, legM, pawM, pawS, hip) => {
     const geo = new THREE.CylinderGeometry(rad, rad, len, 10);
     R.legDrop = pivotY * 0.75;
     R.legs = pts.map(([x, z]) => {
       const pv = grp(R.body, [x, pivotY, z]);
+      if (hip) add(pv, SPH, legM, [0, 0, 0], hip);   // 大腿根：圓圓的關節藏在身體裡，腳擺動時才不會和身體分開
       add(pv, geo, legM, [0, -len / 2, 0]);
       add(pv, SPH, pawM, [0, -pivotY + pawS[1] * 0.8, 0.003], pawS);
       return pv;
@@ -2470,7 +2481,9 @@ function buildCritter(R, def, P) {
     R.height = 0.27 * k; R.radius = 0.05 * k;
     R.colC = new THREE.Vector3(0, 0.13, 0.02); R.colR = 0.13 * k; R.shadowS = [0.045, 0.07];
   } else {   // capybara
-    legs([[-0.03, 0.04], [0.03, 0.04], [-0.03, -0.042], [0.03, -0.042]], 0.032, 0.03, 0.011, fur, dark, [0.012, 0.006, 0.014]);
+    // 腳的轉軸放在身體裡面（0.05），腳夠長、上面有圓圓的大腿根，走路擺動時腳才會一直接在身上
+    legs([[-0.027, 0.036], [0.027, 0.036], [-0.028, -0.04], [0.028, -0.04]], 0.05, 0.048, 0.0115, fur, dark, [0.0125, 0.006, 0.014], [0.017, 0.02, 0.019]);
+    R.legDrop = 0.024;
     add(B, SPH, fur, [0, 0.068, -0.005], [0.05, 0.046, 0.072]);
     add(B, SPH, fur, [0, 0.07, -0.04], [0.047, 0.045, 0.042]);
     add(B, SPH, cream, [0, 0.05, 0.02], [0.038, 0.032, 0.045]);
@@ -2787,6 +2800,139 @@ class PhoenixRig {
   }
 }
 
+/* ================= 🦉 貓頭鷹（圓滾滾的身體、大大的臉盤和眼睛、會轉很大角度的頭、圓圓的翅膀） ================= */
+class OwlRig {
+  constructor(def) {
+    const P = pal(def), k = PET_SCALE * (SPECIES.owl?.scale || 1);
+    this.def = def; this.obj = new THREE.Group(); this.body = new THREE.Group(); this.obj.add(this.body);
+    this.baseScale = k; this.radius = 0.045 * k; this.height = 0.16 * k;
+    this.colC = new THREE.Vector3(0, 0.08, 0); this.colR = 0.085 * k; this.shadowS = [0.045, 0.045];
+    const fur = toon(P.fur), dark = toon(P.dark), cream = toon(P.cream), spotM = P.spot ? toon(P.spot) : null;
+    const beakM = toon(P.beak || 0x2b2a2e), clawM = toon(0x2b2a2e);
+    const irisM = new THREE.MeshBasicMaterial({ color: P.eye }), ink = new THREE.MeshBasicMaterial({ color: 0x111014 }), white = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const blushM = new THREE.MeshBasicMaterial({ color: 0xff9fb4, transparent: true, opacity: 0.45, depthWrite: false });
+    const add = (par, geo, m, p, sc, r) => { const o = new THREE.Mesh(geo, m); if (p) o.position.set(...p); if (sc) o.scale.set(...sc); if (r) o.rotation.set(...r); par.add(o); return o; };
+    const grp = (par, p, r) => { const g = new THREE.Group(); if (p) g.position.set(...p); if (r) g.rotation.set(...r); par.add(g); return g; };
+    const FEA = new THREE.SphereGeometry(1, 12, 8).translate(0, 0, 1);   // 羽毛：從根部往 +z 長出去
+    // 斑點：用固定的亂數，同一種花色每次長得都一樣
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const dots = (par, n, cx, cy, cz, rx, ry, rz, size, front = 1) => { if (!spotM) return;
+      for (let i = 0; i < n; i++) { const a = (rnd() - 0.5) * 2.4 * front + (front < 0 ? Math.PI : 0), y = (rnd() - 0.5) * 1.6;
+        const nx = Math.sin(a) * Math.cos(y * 0.9), ny = Math.sin(y * 0.9), nz = Math.cos(a) * Math.cos(y * 0.9);
+        add(par, SPH, spotM, [cx + nx * rx * 1.005, cy + ny * ry * 1.005, cz + nz * rz * 1.005], [size * (0.7 + rnd() * 0.6), size * 0.45, size * 0.3], [-ny, a, 0]); } };
+    const B = this.body;
+    // 身體：圓滾滾的蛋形，肚子是淺色，有一點點橫紋
+    this.torso = grp(B, [0, 0.068, 0]);
+    add(this.torso, SPH, fur, [0, 0, -0.004], [0.044, 0.05, 0.04]);
+    add(this.torso, SPH, cream, [0, -0.004, 0.012], [0.036, 0.042, 0.031]);
+    for (let i = 0; i < 3; i++) add(this.torso, SPH, fur, [0, -0.032 + i * 0.006, 0.004], [0.03 - i * 0.004, 0.012, 0.03]);   // 腳上方蓬蓬的羽毛
+    dots(this.torso, 22, 0, -0.004, 0.012, 0.036, 0.042, 0.031, 0.0034);
+    dots(this.torso, 14, 0, 0, -0.004, 0.044, 0.05, 0.04, 0.005, -1);
+    // 腳：短短的、毛茸茸的腳，前面露出黑色的爪子
+    this.legs = [-1, 1].map(s => { const l = grp(B, [s * 0.016, 0.026, 0.008]);
+      add(l, SPH, fur, [0, -0.011, 0.002], [0.011, 0.014, 0.012]);
+      for (const a of [-0.4, 0, 0.4]) { add(l, SPH, fur, [Math.sin(a) * 0.006, -0.022, 0.008 + Math.cos(a) * 0.002], [0.0042, 0.0035, 0.0065], [0, a, 0]);
+        add(l, new THREE.ConeGeometry(0.0016, 0.006, 6), clawM, [Math.sin(a) * 0.0085, -0.0235, 0.0135 + Math.cos(a) * 0.002], null, [Math.PI / 2 + 0.6, 0, -a]); }
+      return l; });
+    // 頭：又大又圓，和身體連在一起；臉盤是兩個淺色的圓
+    this.neck = grp(B, [0, 0.11, 0]);
+    this.head = grp(this.neck, [0, 0.022, 0.002]);
+    const H = this.head;
+    add(H, SPH, fur, [0, 0, 0], [0.043, 0.036, 0.037]);
+    for (const s of [-1, 1]) add(H, SPH, cream, [s * 0.0165, -0.002, 0.025], [0.019, 0.02, 0.012], [0, s * 0.32, 0]);   // 臉盤
+    for (const s of [-1, 1]) add(H, SPH, dark, [s * 0.0155, 0.0155, 0.026], [0.014, 0.004, 0.006], [0, s * 0.3, 0]);   // 眉毛那一圈
+    dots(H, 12, 0, 0.012, -0.004, 0.043, 0.03, 0.037, 0.004, -1);
+    if (spotM) for (let i = 0; i < 5; i++) add(H, SPH, spotM, [(rnd() - 0.5) * 0.04, 0.03 + rnd() * 0.004, 0.005 + rnd() * 0.016], [0.003, 0.0012, 0.002]);
+    // 大眼睛：金黃色的虹膜、黑色瞳孔、兩個亮點
+    this.eyeH = 1;
+    this.eyes = [-1, 1].map(s => { const e = grp(H, [s * 0.0165, 0.0005, 0.0335], [0, s * 0.3, 0]);
+      add(e, SPH, irisM, [0, 0, 0], [0.0112, 0.0112, 0.0045]);
+      add(e, SPH, ink, [0, 0, 0.0024], [0.0068, 0.0068, 0.0028]);
+      add(e, SPH, white, [0.0035, 0.0035, 0.0046], [0.0026, 0.0026, 0.0012]);
+      add(e, SPH, white, [-0.0032, -0.0034, 0.0046], [0.0012, 0.0012, 0.0008]);
+      e.userData.lid = add(e, SPH, fur, [0, 0.0005, 0.0006], [0.0118, 0.0118, 0.0048]);   // 眼皮：眨眼、瞇眼時蓋下來
+      return e; });
+    for (const s of [-1, 1]) add(H, SPH, blushM, [s * 0.027, -0.013, 0.027], [0.007, 0.004, 0.002], [0, s * 0.7, 0]);
+    // 嘴：小小的、往下彎的鉤嘴，一半藏在羽毛裡
+    add(H, SPH, cream, [0, -0.005, 0.034], [0.006, 0.009, 0.006]);
+    this.jaw = grp(H, [0, -0.006, 0.036]);
+    add(this.jaw, new THREE.ConeGeometry(0.0042, 0.012, 8), beakM, [0, -0.004, 0.002], [1, 1, 0.8], [Math.PI + 0.35, 0, 0]);
+    // 耳羽（領角鴞才有）
+    if (P.tufts) for (const s of [-1, 1]) add(H, new THREE.ConeGeometry(0.0085, 0.022, 8), fur, [s * 0.028, 0.03, 0.006], [1, 1, 0.55], [-0.15, 0, -s * 0.45]);
+    this.yawnM = add(H, SPH, toon(0x7a2f3c), [0, -0.014, 0.036], [0.004, 0.004, 0.002]); this.yawnM.visible = false;
+    // 翅膀：收起來時貼在身體兩側；張開時肩→肘→腕三段，羽毛又寬又圓（貓頭鷹飛起來很安靜）
+    this.wings = [-1, 1].map(s => {
+      const sh = grp(B, [s * 0.033, 0.1, -0.006]), el = grp(sh, [s * 0.032, 0, -0.002]), wr = grp(el, [s * 0.034, 0, -0.002]);
+      add(sh, SPH, fur, [s * 0.017, 0, -0.004], [0.022, 0.007, 0.018]);
+      add(el, SPH, fur, [s * 0.017, 0, -0.006], [0.02, 0.006, 0.016]);
+      const row = (g, n, x0, x1, len, ang0, ang1, m, w, y = 0) => { for (let i = 0; i < n; i++) { const u = i / Math.max(1, n - 1);
+        const f = grp(g, [s * (x0 + (x1 - x0) * u), y, -0.004], [0, Math.PI - s * (ang0 + (ang1 - ang0) * u), 0]);
+        add(f, FEA, m, [0, 0, 0], [w, 0.0016, (len[0] + (len[1] - len[0]) * u) / 2]); } };
+      row(sh, 4, 0.004, 0.03, [0.03, 0.034], 0.02, 0.08, dark, 0.0085);
+      row(el, 5, 0.0, 0.032, [0.034, 0.04], 0.08, 0.25, dark, 0.0085);
+      row(wr, 5, 0.0, 0.024, [0.04, 0.046], 0.3, 0.95, dark, 0.008);
+      row(el, 5, 0.0, 0.03, [0.016, 0.02], 0.08, 0.2, fur, 0.009, 0.0018);   // 覆羽
+      if (spotM) for (const g of [sh, el, wr]) for (let i = 0; i < 4; i++) add(g, SPH, spotM, [s * (0.004 + rnd() * 0.028), 0.0026, -0.006 - rnd() * 0.026], [0.004, 0.0008, 0.0026]);
+      // 收起來的翅膀：一片貼在身體側面的圓弧羽毛，尾端露出幾根飛羽
+      const fold = grp(B, [s * 0.034, 0.078, -0.008], [0.12, 0, s * 0.14]);
+      add(fold, SPH, dark, [0, 0, 0], [0.012, 0.036, 0.03]);
+      add(fold, SPH, fur, [s * 0.003, 0.014, 0.004], [0.0105, 0.02, 0.024]);
+      for (let i = 0; i < 4; i++) add(fold, FEA, dark, [0, -0.012 - i * 0.004, -0.014], [0.008, 0.0016, 0.012], [0.5 + i * 0.12, Math.PI + s * 0.08, 0]);
+      if (spotM) for (let i = 0; i < 6; i++) add(fold, SPH, spotM, [s * 0.0115, (rnd() - 0.5) * 0.05, (rnd() - 0.6) * 0.04], [0.0012, 0.0024, 0.0042], [0, 0, 0]);
+      return { sh, el, wr, fold };
+    });
+    // 尾巴：短短的扇形
+    this.tailG = grp(B, [0, 0.05, -0.036], [0.9, 0, 0]);
+    for (let i = 0; i < 5; i++) add(this.tailG, FEA, dark, [0, 0, 0], [0.007, 0.0015, 0.011], [0, Math.PI + (i - 2) * 0.22, 0]);
+    this.nextBlink = 1.5; this.blinkUntil = 0; this.flyK = 0; this.flap = 0; this.lookT = 0; this.lookYaw = 0; this.tiltT = 3; this.tiltV = 0;
+  }
+  update(dt, A) {
+    const t = A.t, k6 = Math.min(1, dt * 6), fly = this.flyK += ((A.fly ? 1 : 0) - this.flyK) * Math.min(1, dt * 4);
+    const spread = Math.max(A.rear, A.legF < 0 ? -A.legF : 0, A.squint ? 0.15 : 0), o = Math.min(1, fly + spread);
+    this.flap += dt * (A.moving ? 7 : 5.5) * fly;
+    const f = this.flap;
+    this.wings.forEach((w, i) => { const s = i ? 1 : -1, kk = Math.min(1, dt * 12);
+      // 收起來：翅膀往下垂、貼在身體兩側，前臂和翅尖往後折；張開：三段依序拍動
+      const shZ = -1.32 * (1 - o) + o * (Math.sin(f) * 0.8 * fly + 0.1 + spread * 0.35);
+      w.sh.rotation.z += (s * shZ - w.sh.rotation.z) * kk;
+      w.sh.rotation.x = -0.12 * (1 - o);
+      w.sh.rotation.y = s * 0.12 * (1 - o);
+      w.el.rotation.z += (s * o * Math.sin(f - 0.7) * 0.3 * fly + s * 0.18 * (1 - o) - w.el.rotation.z) * kk;
+      w.el.rotation.y = -s * 1.35 * (1 - o);
+      w.wr.rotation.z += (s * o * Math.sin(f - 1.3) * 0.4 * fly - w.wr.rotation.z) * kk;
+      w.wr.rotation.y = -s * (1.2 * (1 - o) + 0.1 * o);
+      const op = clamp((o - 0.08) / 0.3, 0, 1);              // 張開的翅膀：慢慢展開；收起來時換成貼在身上的那一片
+      w.sh.visible = op > 0.02; w.sh.scale.setScalar(Math.max(0.02, op));
+      w.fold.visible = op < 0.9; w.fold.scale.set(1, 1 - op * 0.3, 1 - op * 0.3);
+    });
+    this.legs.forEach(l => { l.rotation.x += ((fly > 0.5 ? 0.9 : 0) - l.rotation.x) * k6; });
+    const pitch = (A.moving ? 0.5 : 0.15) * fly + A.lean * 0.5 - A.rear * 0.15;
+    this.body.rotation.x += (pitch - this.body.rotation.x) * k6;
+    this.body.rotation.z += (A.roll - this.body.rotation.z) * k6;
+    this.body.position.y = A.jump + A.bob + A.liftY - fly * Math.sin(f) * 0.005 - A.lie * 0.015;
+    const sq = A.squash; this.body.scale.set(1 + sq * 0.5, 1 - sq, 1 + sq * 0.5);
+    // 頭：貓頭鷹的頭可以轉很大的角度，停著的時候會慢慢轉頭觀察四周
+    let yaw;
+    if (A.headYaw !== null) yaw = A.headYaw;
+    else if (A.lookCam) yaw = clamp(A.camRel, -2.2, 2.2);
+    else { if ((this.lookT -= dt) < 0) { this.lookT = 1 + Math.random() * 2; this.lookYaw = fly > 0.5 ? (Math.random() - 0.5) * 0.3 : (Math.random() < 0.5 ? -1 : 1) * (0.4 + Math.random() * 1.6); } yaw = this.lookYaw; }
+    this.head.rotation.y += (clamp(yaw, -2.2, 2.2) - this.head.rotation.y) * Math.min(1, dt * 5);
+    this.head.rotation.x += (A.headPitch + (A.chew ? 0.55 : 0) + fly * 0.25 - this.body.rotation.x * 0.6 - this.head.rotation.x) * k6;
+    // 歪頭：好奇的時候頭往旁邊歪
+    if ((this.tiltT -= dt) < 0) { this.tiltT = 2.5 + Math.random() * 4; this.tiltV = fly < 0.3 && Math.random() < 0.55 ? (Math.random() < 0.5 ? -1 : 1) * (0.3 + Math.random() * 0.25) : 0; }
+    const tilt = A.headTilt !== 0 ? A.headTilt : A.squint ? -0.25 : this.tiltV;
+    this.head.rotation.z += (tilt - this.head.rotation.z) * Math.min(1, dt * 4);
+    this.jaw.rotation.x = A.chew ? Math.max(0, Math.sin(t * 14)) * 0.25 : 0;
+    this.yawnM.visible = A.yawn > 0.04; this.yawnM.scale.y = 0.0045 * Math.max(0.05, A.yawn);
+    this.tailG.rotation.x = 0.9 - fly * 0.6 + Math.sin(t * 1.3) * 0.03;
+    // 眨眼：眼皮從上面蓋下來
+    if (t > this.nextBlink) { this.blinkUntil = t + 0.16; this.nextBlink = t + 2 + Math.random() * 4; }
+    const lid = A.squint ? 0.75 : t < this.blinkUntil ? 1 : A.yawn > 0.3 ? 0.6 : 0;
+    for (const e of this.eyes) { const L = e.userData.lid; L.userData.k = (L.userData.k || 0) + (lid - (L.userData.k || 0)) * Math.min(1, dt * 18);
+      const kk = L.userData.k; L.visible = kk > 0.03; L.scale.y = 0.0118 * Math.max(0.05, kk); L.position.y = 0.0118 * (1 - kk); }
+  }
+}
+
 class ModelRig {
   constructor(m, def) {
     this.behavior = def.behavior;
@@ -2832,13 +2978,15 @@ class ModelRig {
 }
 
 /* ================= 寵物的行為 ================= */
+const rigFor = def => def.species === 'phoenix' ? new PhoenixRig(def) : def.species === 'owl' ? new OwlRig(def) : new ToonRig(def);
+const isBird = k => k === 'phoenix' || k === 'owl';   // 會飛的鳥（鳳凰、貓頭鷹）：飛著走、會降落、會飛到手上
 const phoenixAlt = () => Math.random() < 0.15 ? 0.2 + Math.random() * 0.8 : -0.45 + Math.random() * 0.6;   // 相對於手機的飛行高度
 class Pet {
   constructor(def, model, voice) {
     this.def = def; this.kind = def.species; this.isDog = this.kind === 'dog' || (this.kind === 'custom' && def.voice === 'dog');
     this.behavior = this.kind === 'custom' ? def.behavior : (SPECIES[this.kind]?.behavior || 'walk');
     this.voice = voice;
-    this.rig = this.kind === 'custom' ? new ModelRig(model, def) : this.kind === 'phoenix' ? new PhoenixRig(def) : new ToonRig(def);
+    this.rig = this.kind === 'custom' ? new ModelRig(model, def) : rigFor(def);
     this.soar = false; this.altOff = 0.3;
     this.root = new THREE.Group(); this.root.add(this.rig.obj);
     this.shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2),
@@ -2846,7 +2994,7 @@ class Pet {
     this.shadow.scale.set(this.rig.shadowS[0], 1, this.rig.shadowS[1]); this.root.add(this.shadow);
     this.radius = this.rig.radius;
     this.sizeK = this.kind === 'custom' ? clamp(def.size / 0.15, 0.6, 2.2) : (SPECIES[this.kind]?.speed ?? 1);
-    this.hover = this.kind === 'phoenix' ? 0 : this.behavior === 'fly' ? Math.max(0.05, this.rig.height * 0.6) : 0;
+    this.hover = isBird(this.kind) ? 0 : this.behavior === 'fly' ? Math.max(0.05, this.rig.height * 0.6) : 0;
     this.root.scale.setScalar(0.001);
     this.time = Math.random() * 10; this.state = 'appear'; this.stateT = 0; this.idleDur = 2;
     this.target = new THREE.Vector3(); this.vel = new THREE.Vector2(); this.vy = 0;
@@ -2866,9 +3014,9 @@ class Pet {
     if (s !== 'pet' && s !== 'belly') this.petLong = 0;
     if (this.state === 'eat' && s !== 'eat' && this.food && this.food.eater === this) this.food.eater = null;
     this.state = s; this.stateT = 0;
-    if (this.kind === 'phoenix') {                     // 鳳凰：出發時大多飛起來；停下來後有時候降落、站在東西上
+    if (isBird(this.kind)) {                           // 鳳凰、貓頭鷹：出發時大多飛起來；停下來後有時候降落、站在東西上
       if (s === 'walk') { if (this.soar || Math.random() < 0.92) { this.soar = true; this.altOff = phoenixAlt(); } }   // 幾乎都是飛著走
-      else if (s === 'idle') { if (this.soar && Math.random() < 0.12) this.soar = false; }                                       // 偶爾才降落休息
+      else if (s === 'idle') { if (this.soar && Math.random() < (SPECIES[this.kind]?.perch ?? 0.12)) this.soar = false; }      // 偶爾降落休息（貓頭鷹比較常停下來）
       else if (!['jump', 'crouch', 'act', 'tapped', 'bonk', 'teeter'].includes(s)) this.soar = false;
     }
     if (s === 'idle') { this.idleDur = this.behavior === 'static' ? 1e9 : this.soar ? 0.5 + Math.random() * 1.3 : 1.5 + Math.random() * 3.5; this.lookAtCam = Math.random() < 0.6; }
@@ -2991,7 +3139,7 @@ class Pet {
         const k = Math.min(1, this.stateT / 0.45);
         r.scale.setScalar(this.rig.baseScale * Math.max(0.001, easeOutBack(k)));
         A.lookCam = true;
-        if (k >= 1) { this.setState('idle'); if (this.kind === 'phoenix') { this.soar = true; this.altOff = -0.25 + Math.random() * 0.3; this.idleDur = 0.8; } }   // 鳳凰：出來之後馬上飛起來
+        if (k >= 1) { this.setState('idle'); if (isBird(this.kind)) { this.soar = true; this.altOff = -0.25 + Math.random() * 0.3; this.idleDur = 0.8; } }   // 鳳凰：出來之後馬上飛起來
         break;
       }
       case 'idle':
@@ -3298,7 +3446,7 @@ class Pet {
       }
     }
 
-    if (this.kind === 'phoenix') {
+    if (isBird(this.kind)) {
       // 飛行高度：大多在手機高度上下（拿著手機就看得到），偶爾飛高一點；至少離腳下的平面 15 公分
       if (this.goal?.food || this.goal?.owner || this.goal?.intim) this.soar = false;
       if (!this.soar && this.hover > 0.02 && ground) {   // 要降落了：降落在正下方真的有的東西上（桌子外面就降到地板），不要停在半空中
@@ -3707,6 +3855,25 @@ const FOOD_BUILD = {
       bits.push(p);
     }
     return 0.032;
+  },
+  // 貓頭鷹：兩隻灰色小老鼠（貓頭鷹最常吃老鼠這類小型囓齒動物），從尾巴開始吃
+  mouse(g, bits) {
+    for (const [ox, oz, ry, c] of [[-0.007, -0.006, 0.4, 0x9a9390], [0.009, 0.008, -2.4, 0xb8a58e]]) {
+      const m = new THREE.Group(); m.position.set(ox, 0, oz); m.rotation.y = ry; g.add(m);
+      const head = new THREE.Group(), body = new THREE.Group(), tail = new THREE.Group(); m.add(head, body, tail);
+      fpart(body, FG.sph, c, [0, 0.0055, 0], [0.0105, 0.0058, 0.0068]);
+      fpart(body, FG.sph, 0xefe6dc, [0, 0.0032, 0], [0.0085, 0.003, 0.0055]);             // 淺色肚子
+      fpart(head, FG.sph, c, [0.0115, 0.005, 0], [0.0068, 0.0045, 0.0048]);
+      fpart(head, FG.cone, c, [0.0185, 0.0045, 0], [0.003, 0.006, 0.003], [0, 0, -Math.PI / 2]);   // 尖尖的鼻子
+      fpart(head, FG.sph, 0xff9eb0, [0.0215, 0.0045, 0], [0.0012, 0.0012, 0.0012]);
+      for (const z of [-0.0035, 0.0035]) {
+        fpart(head, FG.sph, 0xd9b8b0, [0.0098, 0.0095, z], [0.0018, 0.0034, 0.0032]);   // 圓耳朵
+        fpart(head, FG.sph, 0x1d1d24, [0.0148, 0.0068, z * 0.9], [0.001, 0.001, 0.0008]);
+      }
+      fpart(tail, FG.cyl, 0xd9b8b0, [-0.016, 0.0022, 0.002], [0.0007, 0.012, 0.0007], [0.25, 0, Math.PI / 2]);
+      bits.push(tail, body, head);
+    }
+    return 0.03;
   },
 };
 function makePile(kind = 'kibble') {
@@ -4721,7 +4888,7 @@ function handPlay(hands, now) {
       if (aff && pet.interact === 'climb') {                 // 倉鼠：手掌平放在牠旁邊就會爬上來
         const dh = Math.hypot(h.palm.x - b.x, h.palm.z - b.z);
         if (h.flat > 0.55 && dh < b.r + 0.12 && h.palm.y > b.y0 - 0.04 && h.palm.y < b.y1 + 0.06) {
-          if (pet.handOn(rel(stand))) { a.visT = now; if (!a.handMsgT) { a.handMsgT = 1; hint(`${a.def.name}${a.pet.kind === 'phoenix' ? '飛到' : '爬到'}你手上了！手掌保持平平的，慢慢移動就能帶著牠走`); } }
+          if (pet.handOn(rel(stand))) { a.visT = now; if (!a.handMsgT) { a.handMsgT = 1; hint(`${a.def.name}${isBird(a.pet.kind) ? '飛到' : '爬到'}你手上了！手掌保持平平的，慢慢移動就能帶著牠走`); } }
         }
         continue;
       }

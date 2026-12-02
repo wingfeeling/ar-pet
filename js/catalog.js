@@ -43,7 +43,7 @@ export const RULES = {
    wander：自己散步時，有多少機率會跳到別的高度
    words：語音召喚時，聽到這些字就叫這個種類（用 | 隔開）
    food：丟飼料時，離落點最近的是這個種類，丟出去的就是牠的專屬食物
-     kind 可以用：'bone' 肉骨頭・'fish' 魚・'grass' 草・'acorn' 橡實・'melon' 西瓜・'peach' 仙桃・'kibble' 一般飼料    */
+     kind 可以用：'bone' 肉骨頭・'fish' 魚・'grass' 草・'acorn' 橡實・'melon' 西瓜・'peach' 仙桃・'mouse' 小老鼠・'kibble' 一般飼料    */
 export const SPECIES = {
   cat: {
     food: { kind: 'fish', label: '小魚', emoji: '🐟' },
@@ -106,7 +106,7 @@ export const SPECIES = {
     },
   },
   /* ================= 幻獸系列 =================
-     series：系列名稱（商店會分開顯示）・behavior：'fly' 會飛
+     series：系列名稱（商店會分開顯示）・behavior：'fly' 會飛・perch：會飛的寵物停下來時降落休息的機率
      鳳凰的飛行高度：手機的水平面 ～ 手機往上 2 公尺之間；也會降落、停在桌子椅子上。
      親密互動 'climb'：飛到你的手上（手掌平放）。以後會加上「自拍模式停在你的肩膀上」。 */
   phoenix: {
@@ -119,6 +119,22 @@ export const SPECIES = {
       flame: { label: '烈焰鳳凰', fur: 0xe8452c, dark: 0xc22a1f, cream: 0xffc65a, gold: 0xffb02e, tip: 0xffe27a, eye: 0x2a120c },
       azure: { label: '青焰鳳凰', fur: 0x2f8fe0, dark: 0x1d5fb8, cream: 0x9fe3ff, gold: 0x5fd3ff, tip: 0xd8fbff, eye: 0x0e1830 },
       dawn:  { label: '晨曦鳳凰', fur: 0xf28aa0, dark: 0xd9607e, cream: 0xffe2b0, gold: 0xffc46b, tip: 0xfff1b8, eye: 0x2a120c },
+    },
+  },
+  /* 貓頭鷹：會飛，平常喜歡停在高的地方左右轉頭張望（頭可以轉很大的角度）。
+     食物：貓頭鷹最主要吃老鼠這類小型囓齒動物，雪鴞主要吃北極的旅鼠，所以專屬食物是小老鼠。
+     親密互動 'climb'：飛到你的手上站著（手掌平放）。
+     palettes 的 spot＝斑點顏色、tufts＝頭上的耳羽、beak＝嘴的顏色 */
+  owl: {
+    food: { kind: 'mouse', label: '小老鼠', emoji: '🐭' },
+    label: '貓頭鷹', emoji: '🦉', voice: 'owl', interact: 'climb', behavior: 'fly', perch: 0.35, free: false, productId: 'pet_owl', price: 64, rig: 'toon',
+    desc: '圓滾滾、眼睛又大又亮的貓頭鷹，有像雪一樣純白的雪鴞。會在空中安靜地飛，喜歡停在高高的地方，頭轉來轉去觀察你，還會歪頭裝可愛。',
+    acts: ['look', 'look', 'stretch', 'yawn'],
+    scale: 0.9, speed: 0.95, jump: { up: 2.0, down: 3.0, gap: 1.2 }, wander: 0.35, words: '貓頭鷹|猫头鹰|雪鴞|雪鸮|鴞|鸮',
+    palettes: {
+      snow:    { label: '純白雪鴞', fur: 0xffffff, dark: 0xf2f3f6, cream: 0xffffff, eye: 0xffc21a, beak: 0x2b2a2e },
+      speckle: { label: '斑點雪鴞', fur: 0xfdfcf9, dark: 0xeeebe4, cream: 0xffffff, eye: 0xffc21a, beak: 0x2b2a2e, spot: 0x3b3530 },
+      scops:   { label: '領角鴞',   fur: 0xb9a68c, dark: 0x8c785f, cream: 0xe6d9c4, eye: 0xf29a1d, beak: 0x6a5a48, spot: 0x4b3c2c, tufts: true },
     },
   },
   /* 以後要賣的新種類，照這個格式加就好，例如：
